@@ -16,6 +16,18 @@ class _Masked(BaseModel):
     text: str
 
 
+def _selection(entities: list[str] | None) -> dict:
+    if entities is None:
+        return {}
+    if (
+        not isinstance(entities, list)
+        or not 1 <= len(entities) <= 128
+        or not all(isinstance(e, str) and e and e == e.strip() for e in entities)
+    ):
+        raise ValueError("Expected 1-128 nonempty entity labels")
+    return {"entities": entities}
+
+
 class Redaxa:
     def __init__(
         self,
@@ -62,7 +74,7 @@ class Redaxa:
             follow_redirects=False,
             trust_env=False,
         )
-        self.documents = Documents(self, docs)
+        self.documents = Documents(self, docs, private_filenames=bool(key))
 
     @classmethod
     def local(cls, engine: "Recognizer | None" = None, **kwargs):
@@ -102,16 +114,20 @@ class Redaxa:
             return fn()
         return self.telemetry.call(name, fn)
 
-    def detect(self, text: str) -> Detection:
+    def detect(self, text: str, *, entities: list[str] | None = None) -> Detection:
+        selection = _selection(entities)
+
         def run():
             try:
                 if self._engine is None:
-                    result = Detection.model_validate_json(self._text(text, "detect"))
+                    result = Detection.model_validate_json(self._text(text, "detect", **selection))
                 else:
                     result = Detection(entities=[e.model_dump() for e in self._engine.detect(text)])
                 for e in result.entities:
                     if not e.start < e.end <= len(text) or e.value != text[e.start : e.end]:
                         raise RedaxaError("invalid_span")
+                if entities is not None:
+                    result = Detection(entities=[e for e in result.entities if e.label in entities])
                 return result
             except RedaxaError:
                 raise
@@ -120,7 +136,10 @@ class Redaxa:
 
         return self._call("detect", run)
 
-    def mask(self, text: str, strategy: Strategy | None = None) -> str:
+    def mask(
+        self, text: str, strategy: Strategy | None = None, *, entities: list[str] | None = None
+    ) -> str:
+        selection = _selection(entities)
         if strategy is not None and strategy not in get_args(Strategy):
             raise ValueError("Unknown strategy")
 
@@ -128,11 +147,16 @@ class Redaxa:
             try:
                 if self._engine is None:
                     return _Masked.model_validate_json(
-                        self._text(text, "mask", strategy=strategy)
+                        self._text(text, "mask", strategy=strategy, **selection)
                     ).text
                 policy = self._engine.settings.masking
                 if strategy:
                     policy = policy.model_copy(update={"strategy": strategy})
+                if entities is not None:
+                    from redaxa_recognizer.masking import mask
+
+                    matches = [e for e in self._engine.detect(text) if e.label in entities]
+                    return mask(text, matches, policy)
                 return self._engine.sanitize(text, policy)
             except RedaxaError:
                 raise
@@ -163,11 +187,13 @@ class Redaxa:
 
         return self._call("guard", run)
 
-    async def adetect(self, text: str) -> Detection:
-        return await asyncio.to_thread(self.detect, text)
+    async def adetect(self, text: str, *, entities: list[str] | None = None) -> Detection:
+        return await asyncio.to_thread(self.detect, text, entities=entities)
 
-    async def amask(self, text: str, strategy: Strategy | None = None) -> str:
-        return await asyncio.to_thread(self.mask, text, strategy)
+    async def amask(
+        self, text: str, strategy: Strategy | None = None, *, entities: list[str] | None = None
+    ) -> str:
+        return await asyncio.to_thread(self.mask, text, strategy, entities=entities)
 
     async def aguard(
         self, content: str, *, target: Target, destination: str | None = None

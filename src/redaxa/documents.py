@@ -137,7 +137,8 @@ def parse(model, data):
 
 
 class Documents:
-    def __init__(self, client: "Redaxa", base: str):
+    def __init__(self, client: "Redaxa", base: str, *, private_filenames: bool = False):
+        self._private_filenames = private_filenames
         self.client = client
         self.base = base
 
@@ -149,13 +150,20 @@ class Documents:
 
     async def upload(self, path: str | Path) -> Upload:
         file = Path(path)
+        # Query strings frequently reach proxy logs. Keyed uploads only need a format.
+        filename = file.name
+        if self._private_filenames:
+            suffix = file.suffix.lower()
+            if suffix not in {".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xps", ".oxps", ".epub"}:
+                raise RedaxaError("unsupported_format")
+            filename = "upload" + suffix
         data = await asyncio.to_thread(file.read_bytes)
         return parse(
             Upload,
             await self._fetch(
                 "documents",
                 "POST",
-                params={"filename": file.name},
+                params={"filename": filename},
                 content=data,
                 headers={"Content-Type": "application/octet-stream"},
             ),

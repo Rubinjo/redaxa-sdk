@@ -1,0 +1,38 @@
+name: SDK documentation
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: redaxa-sdk
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Rubinjo/redaxa-recognizer
+          token: ${{ secrets.RECOGNIZER_READ_TOKEN || github.token }}
+          path: redaxa-recognizer
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - working-directory: redaxa-sdk
+        run: |
+          uv run --locked --all-extras pytest
+          uv run --locked --all-extras python examples/local.py
+          uv run --locked --all-extras python scripts/build_docs.py ../sdk.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-docs
+          path: sdk.json
+      - if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
+        run: |
+          if [ -n "$GH_TOKEN" ]; then
+            gh api repos/Rubinjo/redaxa-website/dispatches -f event_type=sdk-docs -F client_payload[run_id]="$GITHUB_RUN_ID"
+          fi

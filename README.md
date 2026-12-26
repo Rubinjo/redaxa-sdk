@@ -57,6 +57,8 @@ does not cancel an in-flight HTTP request or inference.
 
 ### Policies
 
+[View the policy file](examples/policy.yaml)
+
 Pass `policy="examples/policy.yaml"` or a typed `Policy`. For each finding
 the first matching rule wins. Put denials first. Each rule has a name, targets,
 optional destinations and entities (lists or `"*"`), action and optional
@@ -117,6 +119,8 @@ before publishing a separate artifact. The current SDK never modifies PDFs.
 
 ## Agent integrations
 
+[Deep Agents documentation](https://docs.langchain.com/oss/python/deepagents/overview) [Microsoft Agent Framework](https://learn.microsoft.com/en-us/agent-framework/overview/)
+
 ```python
 from deepagents import create_deep_agent
 from redaxa.integrations.langchain import RedaxaMiddleware
@@ -176,7 +180,9 @@ memory, with no persistent vault or automatic tool restoration.
 
 ## OpenTelemetry
 
-Install the `otel` extra. [Example setup](examples/telemetry.py) accepts an
+[Set up the Collector](https://opentelemetry.io/docs/collector/) [Open the example](examples/telemetry.py)
+
+Install the `otel` extra. The example accepts an
 application-owned tracer provider. Pass the returned object to
 `Redaxa(telemetry=...)`. It records operations, decisions, findings, errors and
 duration. Configure a meter provider in the application to export metrics.
@@ -202,14 +208,23 @@ Unsupported or failed content processing drops that span. Other exporters,
 native LangSmith callbacks, metrics and logs bypass the wrapper. Disable
 duplicate raw tracing. Use distinct credentials per backend.
 
-## Future API keys
+## Cloud access
 
 The optional `api_key` argument or `REDAXA_API_KEY` sends a bearer token to
 both configured services. Only configure trusted destinations. The SDK
 disallows plaintext keyed requests outside loopback and follows no redirects.
 Existing local services do not validate keys. Keep the public endpoints behind
-an authenticating gateway. A future Next.js server can issue random keys,
+an authenticating gateway. The managed gateway can issue random keys,
 display each secret once and store a keyed digest, prefix, tenant, scopes and
 expiry. The gateway should check revocation, quotas and tenant ownership of
 every job and artifact. Keep gateway secrets out of browser bundles. No
-website or key issuer is included in this package.
+website or key issuer is included in this package. See [the guide](docs/guide.md) for setup.
+
+## Publishing documentation
+
+Edit docs/guide.md and the README. Run `python scripts/build_docs.py sdk.json`
+from this checkout with Python 3.12. The script checks snippet syntax and reads
+the Python AST and example scripts directly. CI uploads the schema-1 bundle
+and signals the website after tests pass on main. Set WEBSITE_DISPATCH_TOKEN
+only in trusted CI with repository dispatch access to the website. Never put
+this credential in the wheel or in client configuration.

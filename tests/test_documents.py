@@ -82,3 +82,22 @@ def test_documents(engine, tmp_path):
         record["status"] = "failed"
         with pytest.raises(RedaxaError, match="extraction"):
             asyncio.run(docs.resume(job))
+
+
+def test_keyed_upload_keeps_identifying_filename_out_of_urls(tmp_path):
+    path = tmp_path / "confidential-client.PDF"
+    path.write_bytes(b"synthetic")
+
+    def respond(request):
+        assert str(request.url) == "https://example.org/api/v1/documents?filename=upload.pdf"
+        assert request.headers["authorization"] == "Bearer synthetic"
+        return httpx.Response(201, json={"document_id": str(uuid4()), "sha256": "a" * 64})
+
+    with Redaxa(
+        api_key="synthetic",
+        documents_url="https://example.org/api",
+        transport=httpx.MockTransport(respond),
+    ) as client:
+        asyncio.run(client.documents.upload(path))
+        with pytest.raises(RedaxaError, match="unsupported_format"):
+            asyncio.run(client.documents.upload(tmp_path / "private.name"))
