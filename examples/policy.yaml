@@ -1,0 +1,13 @@
+version: 1
+policies:
+  - name: deny-bsn
+    targets: [agent.input, model.input, tool.input]
+    entities: [BSN]
+    action: block
+  - name: sanitize-traces
+    targets: [telemetry]
+    action: redact
+  - name: numbered-document
+    targets: [document]
+    action: mask
+    strategy: numbered
