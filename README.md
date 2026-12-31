@@ -1,7 +1,7 @@
 # Redaxa Python SDK
 
-Python 3.12 client for Redaxa Recognizer and Document Processing. Use it for text
-masking, document review, policy checks, short-lived pseudonyms, buffered agent
+Python 3.12 client for Redaxa Recognizer, Document Processing and Publisher. Use it for text
+masking, document review and PDF export, policy checks, short-lived pseudonyms, buffered agent
 middleware and privacy-conscious OpenTelemetry export.
 
 ## Run locally
@@ -102,20 +102,15 @@ For normalization submit with `operation="normalize"` and use
 `artifact(job, "target.pdf")` after success. This checks the PDF's SHA-256.
 Uploads and downloaded artifacts are buffered in memory.
 
-### Where permanent PDF redaction belongs
+### Publish approved rectangles
 
-Use a separate redaction worker/service. Document Processing owns conversion,
-OCR and the immutable target PDF. Recognizer owns detection. The SDK can later
-submit approved ranges and download a verified result. An isolated worker can
-use a PDF library independently of the SDK and run expensive checks with
-restricted storage permissions.
+After review, use `await client.documents.publish(review)` with a
+`PublicationReview` containing the job UUID, reviewed target digest and approved
+`Region` objects. For private HTTP publishing, set `REDAXA_PUBLISHER_URL` or
+`publisher_url`. Keyed clients use the documents gateway. The SDK verifies
+the returned PDF digest. The separate publisher library also supports local rendering.
 
-Bind each request to the tenant, extraction job, target hash and original
-Markdown ranges. Verify the PDF digest, reject missing or ambiguous coverage
-for review, remove underlying text and image content, scrub hidden layers,
-attachments and metadata, then rewrite the file without incremental history.
-Independently render and inspect the output, including text extraction and OCR,
-before publishing a separate artifact. The current SDK never modifies PDFs.
+[Review and publish a PDF](docs/guide.md#document-publication) [Publication API](docs/guide.md#publication-api)
 
 ## Agent integrations
 

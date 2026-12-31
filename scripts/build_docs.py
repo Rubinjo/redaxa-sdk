@@ -13,13 +13,17 @@ for path, marker in [("docs/guide.md", "# "), ("README.md", "## ")]:
     source = (root / path).read_text(encoding="utf-8")
     for section in re.split("^" + marker, source, flags=re.M)[1:]:
         title, _, body = section.partition("\n")
-        if title in {"Run locally", "Cloud access"} and path == "README.md":
+        if (
+            title in {"Run locally", "Cloud access", "Publishing documentation"}
+            and path == "README.md"
+        ):
             continue
         body = re.sub(
             r"\]\(examples/([^)]+)\)",
             r"](https://github.com/Rubinjo/redaxa-sdk/blob/main/examples/\1)",
             body,
         )
+        body = body.replace("](docs/guide.md#", "](#")
         sections.append({"title": title, "body": body.strip()})
 
 reference = []

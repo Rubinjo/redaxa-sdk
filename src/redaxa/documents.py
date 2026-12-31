@@ -1,13 +1,13 @@
-"""Extraction, resumption and review coordinates. No PDF bytes are modified."""
+"""Extraction, resumption, review coordinates and verified PDF publication."""
 
 import asyncio
 import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, field_validator
 
 from .policy import RedaxaError, decide
 
@@ -43,6 +43,36 @@ class Job(BaseModel):
 class BatchStatus(BaseModel):
     batch_id: UUID
     jobs: list[Job]
+
+
+Coordinate = Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)]
+
+
+class Region(BaseModel):
+    """One explicitly approved rectangle in the processor's visible page frame."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    page: StrictInt = Field(ge=1, le=2000)
+    bbox: tuple[Coordinate, Coordinate, Coordinate, Coordinate]
+
+    @field_validator("bbox")
+    @classmethod
+    def _ordered(cls, box):
+        x0, y0, x1, y1 = box
+        if x0 >= x1 or y0 >= y1:
+            raise ValueError("invalid_region")
+        return box
+
+
+class PublicationReview(BaseModel):
+    """Portable approval data. The gateway derives tenant identity from credentials."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    schema_version: StrictInt = Field(default=1, ge=1, le=1)
+    coordinates: Literal["pymupdf-unrotated-crop-points"] = "pymupdf-unrotated-crop-points"
+    job_id: UUID
+    target_sha256: str = Field(pattern=r"^[a-f0-9]{64}$", repr=False)
+    regions: tuple[Region, ...] = Field(min_length=1, max_length=10_000, repr=False)
 
 
 class Anchor(BaseModel):
@@ -225,6 +255,41 @@ class Documents:
         if name == "target.pdf" and hashlib.sha256(data).hexdigest() != job.target_sha256:
             raise RedaxaError("pdf_hash_mismatch")
         return data
+
+    async def publish(self, review: PublicationReview) -> bytes:
+        """Return a separate PDF after explicit review. Never infer approval from detection."""
+        path = f"/v1/jobs/{review.job_id}/publish"
+        if self.client._managed:
+            base = self.base
+            payload = {"json": review.model_dump(mode="json")}
+        else:
+            if not self.client._publisher_url:
+                raise RedaxaError("publisher_url_required")
+            base = self.client._publisher_url
+            job = await self.status(review.job_id)
+            if job.status != "succeeded" or job.target_sha256 != review.target_sha256:
+                raise RedaxaError("review_mismatch")
+            target = await self.artifact(job, "target.pdf")
+            payload = {
+                "data": {"review": review.model_dump_json()},
+                "files": {"target": ("target.pdf", target, "application/pdf")},
+            }
+
+        def request():
+            response = self.client._request(base, path, "POST", **payload)
+            data = response.content
+            digest = hashlib.sha256(data).hexdigest()
+            if (
+                response.status_code != 200
+                or response.headers.get("content-type", "").split(";")[0] != "application/pdf"
+                or not data.startswith(b"%PDF-")
+                or digest == review.target_sha256
+                or digest != response.headers.get("x-redaxa-output-sha256")
+            ):
+                raise RedaxaError("invalid_publication")
+            return data
+
+        return await asyncio.to_thread(self.client._call, "documents", request)
 
     async def resume(
         self, job_id: UUID | str, *, timeout: float = 300, poll_interval: float = 1

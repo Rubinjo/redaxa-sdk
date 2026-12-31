@@ -34,6 +34,7 @@ class Redaxa:
         *,
         recognizer_url: str | None = None,
         documents_url: str | None = None,
+        publisher_url: str | None = None,
         api_key: str | None = None,
         policy: Policy | str | Path | None = None,
         timeout: float = 30,
@@ -51,7 +52,15 @@ class Redaxa:
         )
         docs = documents_url or os.getenv("REDAXA_DOCUMENTS_URL", "http://127.0.0.1:8000")
         key = os.getenv("REDAXA_API_KEY") if api_key is None else api_key
-        for url in [docs] if engine is not None else [docs, self._recognizer]:
+        # Keyed requests always use the authenticated documents gateway. Never send
+        # its credentials or a managed target to a separately configured publisher.
+        if key and publisher_url is not None:
+            raise ValueError("Keyed publication uses documents_url")
+        publisher = None if key else publisher_url or os.getenv("REDAXA_PUBLISHER_URL")
+        urls = [docs] if engine is not None else [docs, self._recognizer]
+        if publisher:
+            urls.append(publisher)
+        for url in urls:
             parsed = httpx.URL(url)
             if (
                 parsed.scheme not in ("http", "https")
@@ -74,6 +83,8 @@ class Redaxa:
             follow_redirects=False,
             trust_env=False,
         )
+        self._publisher_url = publisher
+        self._managed = bool(key)
         self.documents = Documents(self, docs, private_filenames=bool(key))
 
     @classmethod
