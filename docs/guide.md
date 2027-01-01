@@ -183,12 +183,26 @@ def save_review(result, selected_locations, manual_regions=()):
         job_id=result.job_id,
         target_sha256=result.target_sha256,
         regions=[*approved, *manual_regions],
+        searchable=True,  # Optional. Omit for image-only output.
     )
     with Path("review.json").open("x", encoding="utf-8") as file:
         file.write(review.model_dump_json())
 ~~~
 
 For example, `Region(page=2, bbox=(40, 72.5, 176, 93))` covers a rectangle on page two. For a successful `normalize` job, review the PDF manually and use `job.id` and `job.target_sha256` with those rectangles. At least one approved rectangle is required.
+
+## Choose the output
+
+Every mode burns masks into a fresh 144 DPI image of each page, even on digital originals. This removes hidden text, original image streams, scripts, attachments and source metadata. Visible content outside the masks stays visible. File size can increase.
+
+| Review option | What readers can do |
+| --- | --- |
+| Omit `searchable` or set it to `False` | Read and print the masked page images. This default requires no OCR. |
+| Set `searchable=True` | Search, select and copy recognized words. Navigate multi-page files with numbered bookmarks and follow supported internal page links. |
+
+The searchable option runs Dutch and English OCR **after masking**. It excludes words that touch a mask, low-confidence results and unsupported characters. Scans, rotated text and complex layouts can produce mistakes. Some pages may have no text. A request fails if no words survive anywhere in the document.
+
+Only explicit page jumps with a visible link area outside the masks are rebuilt. External URLs, named destinations, original bookmark titles, scripts, editable forms and signatures are discarded. Form appearances can remain visible as pixels. Mask any sensitive values they show.
 
 ## 3. Generate the PDF
 
@@ -213,7 +227,7 @@ The SDK checks the PDF response and its output digest before returning bytes. Th
 
 ## Alternative for local rendering
 
-Install the [publisher checkout](https://github.com/Rubinjo/redaxa-publisher) with `python -m pip install ./redaxa-publisher` from its parent directory. Use the same review JSON. This path needs no publisher server.
+Install the [publisher checkout](https://github.com/Rubinjo/redaxa-publisher) from its parent directory. For the searchable example, run `python -m pip install "./redaxa-publisher[searchable]"` and point `TESSDATA_PREFIX` at a directory containing [Dutch and English model files](https://github.com/tesseract-ocr/tessdata_fast/tree/4.1.0) named `nld.traineddata` and `eng.traineddata`. Official publisher Docker builds include both. For image-only rendering, install `./redaxa-publisher` without extras. Use the same review JSON.
 
 ~~~python
 from pathlib import Path
@@ -230,11 +244,11 @@ If your application already has the verified bytes, use `redaxa_publisher.publis
 
 ## 4. Verify before release
 
-The publisher rebuilds every page as a 144 DPI image, including pages without masks. It discards the original text layer, source images, links, scripts, attachments and metadata. The output loses text search, accessibility tags, signatures and interactive forms. File size may increase.
-
 - Open the new PDF in a second viewer. Compare page count, orientation, legibility and the edges of every approved region.
 - Check extracted text, embedded images, attachments and document properties. Run OCR against the rendered pages to catch visible values outside the masks.
-- For archival use, validate the PDF/A-2b output with an independent validator such as veraPDF.
+- For searchable exports, search for known visible words and masked values, copy text from several pages, and follow the internal links.
+- For archival use, validate each file against PDF/A-2b using [veraPDF](https://docs.verapdf.org/cli/validation/). Self-hosted publishers can require this check by configuring `VERAPDF_JAR`.
+- If accessibility is required, review reading order, language, headings, tables and image descriptions separately. The output has no accessibility tags and makes no PDF/UA claim.
 
 > **A digest verifies file identity.** It cannot tell whether a reviewer missed a name or selected the wrong area. If verification fails, withhold the output and correct the review.
 
@@ -457,11 +471,14 @@ Use the approved job UUID and the lowercase SHA-256 of that job’s `target.pdf`
   "coordinates": "pymupdf-unrotated-crop-points",
   "job_id": "bfdb09e2-50d5-46c9-9822-90e09455f952",
   "target_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "searchable": true,
   "regions": [
     {"page": 1, "bbox": [40, 72.5, 176, 93]}
   ]
 }
 ~~~
+
+The optional `searchable` boolean defaults to `false`. Set it to `true` for OCR and internal navigation as described in [Document publication](#document-publication). Configure OCR on the publisher host only. The SDK and gateway reject an unconfirmed searchable export.
 
 The path and body job IDs must match. Supply 1–10,000 rectangles on pages 1–2,000. Coordinates must be finite and inside the unrotated crop, with `x0 < x1` and `y0 < y1`. A single invalid region rejects the entire request.
 
@@ -492,15 +509,15 @@ curl --fail --output anonymized.pdf \
 
 ## Responses and recovery
 
-Success returns `200 application/pdf`, attachment name `anonymized.pdf` and `X-Redaxa-Output-SHA256`. Compare that header to the SHA-256 of the response bytes. Treat a missing or mismatched digest as failure.
+Success returns `200 application/pdf`, attachment name `anonymized.pdf` and `X-Redaxa-Output-SHA256`. Compare that header to the SHA-256 of the response bytes. Treat a missing or mismatched digest as failure. When requesting search, also require `X-Redaxa-Searchable: true`. This confirms that the document contains recognized text. It gives no guarantee about individual pages or OCR accuracy.
 
 | Response | Action |
 | --- | --- |
 | 401, 403 or 404 | Check the key, documents scope, job ID, workspace and submitting actor. |
 | 409 | Wait for a successful job or retrieve the matching review. Never replace a stale digest to force a match. |
 | 411, 413 or 415 | Check Content-Length, file size and the request format for the chosen endpoint. |
-| 400 or 422 | Inspect the JSON, page frame, bounds and PDF. Check that the input is readable and unencrypted. |
-| 502 or 503 | Withhold the output. Check job artifacts, private publisher configuration and service health. |
+| 400 or 422 | Inspect the JSON, page frame, bounds and PDF. Check that the input is readable and unencrypted. The direct service reports `no_searchable_text` for an empty OCR result and `pdfa_validation_failed` for failed archival validation. |
+| 502 or 503 | Withhold the output. Check job artifacts, private publisher configuration and service health. On the direct service, check model files for `ocr_unavailable` and Java and veraPDF for `validator_unavailable`. |
 
 # Troubleshooting
 

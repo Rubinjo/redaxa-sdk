@@ -82,6 +82,7 @@ class PublicationReview(BaseModel):
     schema_version: StrictInt = Field(default=1, ge=1, le=1)
     coordinates: Literal["pymupdf-unrotated-crop-points"] = "pymupdf-unrotated-crop-points"
     job_id: UUID
+    searchable: StrictBool = False
     target_sha256: str = Field(pattern=r"^[a-f0-9]{64}$", repr=False)
     regions: tuple[Region, ...] = Field(min_length=1, max_length=10_000, repr=False)
 
@@ -474,9 +475,11 @@ class Documents:
     async def publish(self, review: PublicationReview) -> bytes:
         """Return a separate PDF after explicit review. Never infer approval from detection."""
         path = f"/v1/jobs/{review.job_id}/publish"
+        # Older v1 services reject unknown fields. Keep default exports compatible.
+        omit = set() if review.searchable else {"searchable"}
         if self.client._managed:
             base = self.base
-            payload = {"json": review.model_dump(mode="json")}
+            payload = {"json": review.model_dump(mode="json", exclude=omit)}
         else:
             if not self.client._publisher_url:
                 raise RedaxaError("publisher_url_required")
@@ -486,7 +489,7 @@ class Documents:
                 raise RedaxaError("review_mismatch")
             target = await self.artifact(job, "target.pdf")
             payload = {
-                "data": {"review": review.model_dump_json()},
+                "data": {"review": review.model_dump_json(exclude=omit)},
                 "files": {"target": ("target.pdf", target, "application/pdf")},
             }
 
@@ -499,6 +502,8 @@ class Documents:
                 or response.headers.get("content-type", "").split(";")[0] != "application/pdf"
                 or not data.startswith(b"%PDF-")
                 or digest == review.target_sha256
+                or response.headers.get("x-redaxa-searchable", "false")
+                != ("true" if review.searchable else "false")
                 or digest != response.headers.get("x-redaxa-output-sha256")
             ):
                 raise RedaxaError("invalid_publication")

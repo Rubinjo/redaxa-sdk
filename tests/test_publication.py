@@ -62,7 +62,8 @@ def test_private_publisher(review, failure):
             return httpx.Response(200, content=b"wrong" if failure else TARGET)
         assert str(request.url) == f"http://publisher{job_path}/publish"
         assert request.method == "POST"
-        assert review.model_dump_json().encode() in request.content
+        assert review.model_dump_json(exclude={"searchable"}).encode() in request.content
+        assert b"searchable" not in request.content
         assert TARGET in request.content
         return pdf()
 
@@ -80,14 +81,20 @@ def test_private_publisher(review, failure):
             assert asyncio.run(client.documents.publish(review)) == OUTPUT
 
 
-@pytest.mark.parametrize("failure", [None, "type", "hash", "unchanged", "body", "error"])
+@pytest.mark.parametrize(
+    "failure", [None, "type", "hash", "unchanged", "body", "error", "unexpected_ocr"]
+)
 def test_managed_publication(review, failure, monkeypatch):
     monkeypatch.setenv("REDAXA_PUBLISHER_URL", "http://private")
 
     def respond(request):
         assert str(request.url) == f"https://gateway/api/v1/jobs/{review.job_id}/publish"
         assert request.headers["authorization"] == "Bearer test"
-        assert json.loads(request.content) == review.model_dump(mode="json")
+        assert json.loads(request.content) == review.model_dump(mode="json", exclude={"searchable"})
+        if failure == "unexpected_ocr":
+            response = pdf()
+            response.headers["X-Redaxa-Searchable"] = "true"
+            return response
         if failure == "type":
             return pdf(media="text/html")
         if failure == "hash":
@@ -108,6 +115,27 @@ def test_managed_publication(review, failure, monkeypatch):
                 asyncio.run(client.documents.publish(review))
         else:
             assert asyncio.run(client.documents.publish(review)) == OUTPUT
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_searchable_opt_in(review, confirmed):
+    review = review.model_copy(update={"searchable": True})
+
+    def respond(request):
+        assert json.loads(request.content)["searchable"] is True
+        response = pdf()
+        if confirmed:
+            response.headers["X-Redaxa-Searchable"] = "true"
+        return response
+
+    with Redaxa(
+        api_key="test", documents_url="https://gateway/api", transport=httpx.MockTransport(respond)
+    ) as client:
+        if confirmed:
+            assert asyncio.run(client.documents.publish(review)) == OUTPUT
+        else:
+            with pytest.raises(RedaxaError, match="invalid_publication"):
+                asyncio.run(client.documents.publish(review))
 
 
 def test_explicit_destinations(review, monkeypatch):
@@ -145,6 +173,9 @@ def test_website_publication_chapters(tmp_path):
         for link in re.findall(r"\]\(#([^)]+)\)", chapters[name]):
             assert link in chapters
     example = chapters["publication-api"].split("~~~json")[1].split("~~~")[0]
-    assert PublicationReview.model_validate_json(example).regions[0].page == 1
+    review = PublicationReview.model_validate_json(example)
+    assert review.regions[0].page == 1 and review.searchable
+    assert "X-Redaxa-Searchable: true" in chapters["publication-api"]
+    assert "searchable=True" in chapters["document-publication"]
     assert "async def publish(" in chapters["python-api"]
     assert "await client.documents.publish(review)" in chapters["document-publication"]

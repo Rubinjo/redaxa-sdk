@@ -120,7 +120,10 @@ After review, use `await client.documents.publish(review)` with a
 `PublicationReview` containing the job UUID, reviewed target digest and approved
 `Region` objects. For private HTTP publishing, set `REDAXA_PUBLISHER_URL` or
 `publisher_url`. Keyed clients use the documents gateway. The SDK verifies
-the returned PDF digest. The separate publisher library also supports local rendering.
+the returned PDF digest. Set `searchable=True` on `PublicationReview` for OCR
+of masked pages, numbered bookmarks and supported internal page links. The
+SDK requires confirmation from the publisher. Image-only output is the default.
+The separate publisher library also supports local rendering.
 
 [Review and publish a PDF](docs/guide.md#document-publication) [Publication API](docs/guide.md#publication-api)
 
