@@ -1,7 +1,15 @@
 import json
 
 import httpx
+from opentelemetry.exporter.otlp.proto.common.log_encoder import encode_logs
 from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
+from opentelemetry.logs import SeverityNumber
+from opentelemetry.sdk.logs import LoggerProvider
+from opentelemetry.sdk.logs.export import (
+    InMemoryLogRecordExporter,
+    LogRecordExportResult,
+    SimpleLogRecordProcessor,
+)
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -9,7 +17,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 
 from redaxa import Redaxa
-from redaxa.integrations.opentelemetry import RedaxaSpanExporter, RedaxaTelemetry
+from redaxa.integrations.opentelemetry import RedaxaLogExporter, RedaxaSpanExporter, RedaxaTelemetry
 
 EMAIL = "user@example.nl"
 
@@ -57,6 +65,73 @@ def test_drop_and_metadata_only():
             span.set_attribute("gen_ai.output.messages", EMAIL)
         assert len(sink.get_finished_spans()) == 1
         assert EMAIL not in sink.get_finished_spans()[0].to_json()
+    provider.shutdown()
+
+
+def test_log_projection_and_drop_count(client):
+    provider = LoggerProvider(resource=Resource({"private": EMAIL}))
+    sink = InMemoryLogRecordExporter()
+    exporter = RedaxaLogExporter(sink, client=client, include_content=True, service_name="test")
+    provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
+    logger = provider.get_logger(EMAIL)
+    body = {EMAIL: [EMAIL, {"key": EMAIL}]}
+    logger.emit(
+        body=body,
+        event_name=EMAIL,
+        severity_number=SeverityNumber.WARN,
+        severity_text=EMAIL,
+        exception=ValueError(EMAIL),
+        attributes={"private": EMAIL, "gen_ai.tool.call.result": EMAIL},
+    )
+    logger.emit(body=b"unsupported")
+    logger.emit(body="{bad json " + EMAIL)
+    records = sink.get_finished_logs()
+    assert len(records) == 1 and exporter.dropped_count == 2
+    assert records[0].log_record.severity_number == SeverityNumber.WARN
+    encoded = encode_logs(records).SerializeToString()
+    assert EMAIL.encode() not in encoded and encoded.count(b"[REDACTED]") == 4
+    assert EMAIL in body
+    metadata = InMemoryLogRecordExporter()
+    RedaxaLogExporter(metadata, service_name="test").export(records)
+    assert b"[REDACTED]" not in encode_logs(metadata.get_finished_logs()).SerializeToString()
+    provider.shutdown()
+
+
+def test_delegate_failure_is_counted_without_raw_retry(monkeypatch):
+    sink = InMemoryLogRecordExporter()
+    provider = LoggerProvider()
+    provider.add_log_record_processor(SimpleLogRecordProcessor(sink))
+    provider.get_logger("app").emit(body=EMAIL)
+    records = sink.get_finished_logs()
+    exporter = RedaxaLogExporter(sink, service_name="test")
+    calls = []
+
+    def fail(batch):
+        calls.extend(batch)
+        raise RuntimeError(EMAIL)
+
+    monkeypatch.setattr(sink, "export", fail)
+    assert exporter.export(records) == LogRecordExportResult.FAILURE
+    assert exporter.dropped_count == 1 and len(calls) == 1
+    assert calls[0].log_record.body is None
+    provider.shutdown()
+
+
+def test_batch_telemetry_counts_each_finding_once(client):
+    provider = TracerProvider()
+    sink = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(RedaxaSpanExporter(sink, service_name="app")))
+    client.telemetry = RedaxaTelemetry(tracer_provider=provider)
+    client.guard_batch([EMAIL, EMAIL], target="model.input")
+    client.mask_batch([EMAIL, EMAIL])
+    spans = sink.get_finished_spans()
+    assert [s.name for s in spans] == [
+        "redaxa.detect_batch",
+        "redaxa.guard_batch",
+        "redaxa.mask_batch",
+    ]
+    assert spans[0].attributes["redaxa.findings.count"] == 2
+    assert EMAIL.encode() not in encode_spans(spans).SerializeToString()
     provider.shutdown()
 
 

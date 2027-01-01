@@ -78,6 +78,7 @@ class GuardDecision:
     entity_counts: dict[str, int]
     policy_name: str
     reason_code: str | None = None
+    policy_revision: str | None = None
 
     @property
     def blocked(self) -> bool:

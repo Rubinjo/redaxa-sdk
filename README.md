@@ -46,7 +46,7 @@ does not cancel an in-flight HTTP request or inference.
 * `detect(text).entities` contains raw values. Treat results as confidential.
 * `mask` forwards the Recognizer's configured masking policy, optionally
   overriding the strategy with `label`, `numbered` or `redact`.
-* `guard` calls detection once and applies SDK rules independently of the
+* By default `guard` calls detection once and applies SDK rules independently of the
   service's exclusions and replacements. It returns counts, action, policy
   name and content. Call `require()` to raise `PrivacyViolation` on denial.
   Recognition failures block protected operations and drop telemetry.
@@ -54,6 +54,18 @@ does not cancel an in-flight HTTP request or inference.
   `Redaxa.local(engine)` for larger texts. The local example uses rules only.
   `Redaxa.local()` needs the model dependencies and weights. Reuse an engine
   per process. Document extraction always uses the document service.
+
+`detect_batch(texts)`, `mask_batch(texts)` and `guard_batch(texts, target=...)`
+return ordered lists of the same result types as their single-text counterparts.
+Supply 1–100 nonempty strings totaling at most 250,000 Unicode code points.
+Each HTTP batch is one request. Async equivalents are `adetect_batch`,
+`amask_batch` and `aguard_batch`.
+
+For the active workspace policy use `managed_guard` or `managed_guard_batch`
+on a keyed HTTP client. To use it for all guard calls, including telemetry,
+construct `Redaxa(managed_policy=True)` with the gateway URL and key configured.
+Do not pass a local policy in this mode. An API key alone does **not** switch
+policies. [Batch and workspace examples](docs/guide.md#batches-and-workspace-policies)
 
 ### Policies
 
@@ -173,6 +185,25 @@ can be replayed within the same session. Unknown or forged tokens fail closed.
 Expiry is checked on access and closing clears the mapping. This is process
 memory, with no persistent vault or automatic tool restoration.
 
+## Protect logs and traces
+
+```python
+import logging
+from redaxa import Redaxa
+from redaxa.integrations.logging import RedaxaLoggingHandler
+
+with Redaxa() as client:
+    logger = logging.Logger("support")
+    logger.addHandler(RedaxaLoggingHandler(client))
+    logger.info("Reply to %s", "demo@example.nl")
+```
+
+Filter UTF-8 lines with `redaxa-logs --format jsonl` or `redaxa-logs --format text`.
+Install `redaxa[otel]` to wrap log exporters with `RedaxaLogExporter`, or run
+`redaxa-otlp --service-name support --collector-url http://127.0.0.1:5318`
+for applications using OTLP/HTTP protobuf. Both OTel signals default to metadata
+only. [Examples and failure behavior](docs/guide.md#observability-privacy)
+
 ## OpenTelemetry
 
 [Set up the Collector](https://opentelemetry.io/docs/collector/) [Open the example](examples/telemetry.py)
@@ -200,7 +231,7 @@ This reduces vendor-specific UI detail. To inspect selected GenAI message and
 tool fields pass `client=client, include_content=True` to `RedaxaSpanExporter`.
 This sends those fields to the configured recognizer. Use a trusted backend.
 Unsupported or failed content processing drops that span. Other exporters,
-native LangSmith callbacks, metrics and logs bypass the wrapper. Disable
+native LangSmith callbacks, metrics and separately configured logs bypass the wrapper. Disable
 duplicate raw tracing. Use distinct credentials per backend.
 
 ## Cloud access

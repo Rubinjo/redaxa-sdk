@@ -44,7 +44,7 @@ for module in ("client", "documents", "policy", "session"):
         if lines:
             reference.append(f"## {cls.name}\n\n~~~python\n" + "\n".join(lines) + "\n~~~")
 sections.append({"title": "Python API", "body": "\n\n".join(reference)})
-for sample in ("local.py", "telemetry.py"):
+for sample in ("local.py", "telemetry.py", "observability.py"):
     code = (root / "examples" / sample).read_text(encoding="utf-8")
     url = f"https://github.com/Rubinjo/redaxa-sdk/blob/main/examples/{sample}"
     sections.append({"title": sample, "body": f"[View on GitHub]({url})\n\n~~~python\n{code}\n~~~"})

@@ -314,6 +314,83 @@ To expose this engine privately, pass it to `redaxa_recognizer.api.create_app(en
 {"model":null,"rules":["email","kvk"],"masking":{"strategy":"redact"}}
 ~~~
 
+# Batches and workspace policies
+
+Pass a list of **1–100 nonempty strings**, at most **250,000 Unicode code points in total**. In-process and HTTP clients enforce the same batch limits. Results follow input order; offsets and numbering restart for each string. Selection and masking options match the single calls. Do not concatenate records or split a sensitive value across records.
+
+~~~python
+from redaxa import Redaxa
+
+with Redaxa() as client:
+    texts = ["Contact demo@example.nl", "No address"]
+    findings = client.detect_batch(texts, entities=["EMAIL"])
+    masked = client.mask_batch(texts, "numbered", entities=["EMAIL"])
+    decisions = client.guard_batch(texts, target="telemetry", destination="support")
+    approved = [d.require() for d in decisions if not d.blocked]
+~~~
+
+By default `guard` and `guard_batch` apply **local SDK policy**, even with an API key. HTTP clients call `/v1/detect` or `/v1/detect/batch` once and decide locally. To use the **active workspace policy** instead, configure [Cloud access](#cloud-access) and choose either approach:
+
+~~~python
+from redaxa import Redaxa
+
+with Redaxa() as client:
+    one = client.managed_guard("demo@example.nl", target="model.input")
+    many = client.managed_guard_batch(["demo@example.nl", "OK"], target="telemetry")
+
+with Redaxa(managed_policy=True) as client:
+    decision = client.guard("demo@example.nl", target="telemetry", destination="support")
+    revision = decision.policy_revision
+~~~
+
+The explicit methods ignore any SDK policy. `managed_policy=True` routes `guard` and `guard_batch` (including calls from telemetry integrations) through those methods and rejects a simultaneous `policy=`. Managed calls require a keyed HTTP client, not `Redaxa.local`. They never submit caller rules. The gateway sends the revision in the `X-Redaxa-Policy-Revision` response **header**, not JSON. The SDK copies it to each decision as an optional string. No revision is cached between requests.
+
+The switch does not change `detect`, `mask` or session operations. With `managed_policy=True`, `Document.recognize()` sends the original Markdown once to `POST /v1/guard/document` for a document decision and review spans. This requires text access as well as documents access for extraction. It never falls back to local policy. Recognition, transport or invalid response failures deny the operation (`drop` for telemetry, otherwise `block`) without falling back to another policy. A failed batch response denies the whole batch; normal policy denials apply per item. Invalid arguments raise `ValueError`. Async variants use `adetect_batch`, `amask_batch`, `aguard_batch`, `amanaged_guard` and `amanaged_guard_batch`.
+
+# Observability privacy
+
+Use one protected path per sink. Remove parallel raw exporters, handlers, propagation to parent loggers, debug dumps and callbacks. Configure a trusted recognizer or use `Redaxa.local(engine)` for in-process protection. HTTP sends **original** fields to the configured text service. Guarded content uses `target="telemetry"`; pass a trusted `destination` for matching rules. Detection is imperfect, and `allow` or `detect` rules intentionally retain values.
+
+## Python logging and pipelines
+
+`RedaxaLoggingHandler(client, stream=..., destination="support")` writes JSON lines with just numeric `level` and protected `message` (stderr by default). It interpolates arguments before checking, accepts structured messages, ignores formatters, extras, stack and exception metadata, and leaves the original record unchanged. It does not call the standard error handler on failure. Monitor `handler.dropped`. Logging is synchronous.
+
+~~~sh
+redaxa-logs --format jsonl --destination support < events.jsonl > safe.jsonl
+redaxa-logs --format text < events.txt > safe.txt
+~~~
+
+Use UTF-8 and one complete record per line. Text mode checks each line as plain text; use JSONL for escaped or structured data. Nonempty keys, string leaves and numbers are checked together. Colliding keys, sensitive numbers, unsupported content, malformed JSON, lines over 1,000,000 bytes (including newline), denials and service failures drop the entire record. Structured records must fit one text batch. No raw retry occurs. The CLI reports a drop count on stderr; exit codes are 0 for success, 1 for drops and 2 for fatal errors. Both CLIs accept `--policy path.yaml`, `--local` (requires local model setup) or `--managed-policy` with the Cloud environment. Do not combine managed mode with local settings.
+
+## OpenTelemetry for Python
+
+Install `redaxa[otel]`. Wrap the **only** log and trace exporters in `RedaxaLogExporter` and `RedaxaSpanExporter` from `redaxa.integrations.opentelemetry`. Register them on the application's log and span processors. By default both rebuild records with a trusted fixed service name, timing, trace IDs and selected operational metadata. They omit log bodies, free-form names, scopes, original resources, events, links, status messages and exception data. Treat retained IDs and counts as trusted structural data.
+
+Pass `client=client, include_content=True` to inspect log bodies and the string attributes `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`. JSON objects and arrays are parsed before checking. Unsupported or denied content drops the affected record. Export failures count the affected safe records and return failure. Monitor `dropped_count` and the `redaxa.telemetry.dropped` metric. Shut providers down before closing the policy client.
+
+[Logging example](https://github.com/Rubinjo/redaxa-sdk/blob/main/examples/observability.py) [Trace example](https://github.com/Rubinjo/redaxa-sdk/blob/main/examples/telemetry.py)
+
+## Other languages: local OTLP/HTTP
+
+Run a trusted Collector on a **different** port, then start the SDK sidecar on the same host as your application. It accepts OTLP/HTTP **binary protobuf** at `127.0.0.1:4318` and sends rebuilt records to the corresponding Collector paths. Metadata only is the default. Add `--include-content` to inspect content as above and `--managed-policy` to guard it at the gateway.
+
+~~~sh
+python -m pip install 'redaxa[otel]'
+redaxa-otlp --service-name support --collector-url http://127.0.0.1:5318
+~~~
+
+In the application environment enable the language SDK's OTLP log and trace exporters. Remove signal-specific endpoint overrides.
+
+~~~sh
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+export OTEL_LOGS_EXPORTER=otlp
+export OTEL_TRACES_EXPORTER=otlp
+export OTEL_METRICS_EXPORTER=none
+~~~
+
+This synchronous, unauthenticated loopback helper is for trusted local workloads, not public ingress. Only `POST /v1/logs` and `/v1/traces` with `application/x-protobuf`, Content-Length and identity or gzip encoding are supported. Limit requests to 4 MiB compressed **and** decoded. No gRPC, OTLP JSON, chunked transfer or metrics. Incoming headers are not forwarded. Use HTTPS outside loopback. Record drops are reported via OTLP partial success; Collector failures return 502. Monitor `RedaxaOTLPServer.dropped` and `failed_requests` or the CLI's shutdown summary. Collector retries can duplicate previously accepted records; no raw spool is kept.
+
 # Cloud access
 
 Create a workspace key and select `text`, `documents` or both. A combined document workflow needs both scopes.
@@ -332,7 +409,7 @@ python -c 'from redaxa import Redaxa; print(Redaxa().mask("a@b.nl"))'
 
 When an API key is set, the SDK sends a generic filename with only the supported extension to avoid exposing the original name in logs. Unauthenticated local uploads retain the original filename.
 
-The gateway meters text per started 1,000 Unicode code points, uploads per started MiB and submitted jobs per document. Status and downloads use the submitting actor and workspace. Rotating invalidates the old key immediately. Unset the key and both URLs before returning to localhost.
+The gateway charges one credit per started 1,000 Unicode code points **across the entire text request** (e.g. a 600 + 400 batch costs one credit; 600 + 401 costs two). Document pricing is unchanged: uploads per started MiB and submitted jobs per document. Status and downloads use the submitting actor and workspace. Rotating invalidates the old key immediately. Unset the key and both URLs before returning to localhost.
 
 For PDF export, use the same actor and workspace that submitted the document job. The operator must enable the publisher on the gateway. A documents key suffices for publication. Add text access to detect entities as well.
 
@@ -348,12 +425,18 @@ Use the service base directly for local access. On the managed base add `Authori
 | --- | --- |
 | `POST` `/v1/detect` | `text` and optional `entities`. Returns `entities` with `label`, `start`, `end`, `value`, `source` and optional `confidence`. |
 | `POST` `/v1/mask` | Same input and optional `strategy` `label`, `numbered` or `redact`. Returns `text`. |
+| `POST` `/v1/detect/batch` | `texts` array, optional `entities`. Returns `results` containing one detect response per text. |
+| `POST` `/v1/mask/batch` | `texts` array, optional `entities` and `strategy`. Returns `results` containing one mask response per text. |
+| `POST` `/v1/guard` | `text`, SDK `target` and optional `destination` (string or null). Returns `action`, nullable `content`, `entity_counts`, `policy_name` and nullable `reason_code`. |
+| `POST` `/v1/guard/batch` | Replace `text` with `texts`. Returns `results` containing one guard decision per text. |
 | `POST` `/v1/documents?filename=upload.pdf` | Raw `application/octet-stream`. 201 with `document_id` and `sha256`. |
 | `POST` `/v1/jobs` | `document_ids` (1–100 unique UUIDs), `operation` `extract` or `normalize`, `precision` `block` or `character`, optional `notify` (`false` on managed). 202 returns `batch_id` and `jobs` with `job_id` and `document_id`. |
 | `GET` `/v1/batches/{id}` | Batch status with `jobs`. |
 | `GET` `/v1/jobs/{id}` | `queued`, `running`, `failed` or `succeeded`. Success includes `artifacts` and `target_sha256`. |
 | `GET` `/v1/jobs/{id}/artifacts/{name}` | `target.pdf` for normalization or extraction. Extraction also supplies `document.md` and `metadata.json`. |
 | `POST` `/v1/jobs/{id}/publish` | [Publication API](#publication-api). Returns a new PDF for a reviewed job. |
+
+The private recognizer also accepts an optional `policy` on guard requests: send the parsed YAML **object**, not a path or YAML string. The managed gateway never accepts caller policy. See [batch limits and workspace policy](#batches-and-workspace-policies).
 
 ~~~sh
 curl -fsS http://127.0.0.1:8001/v1/mask -H 'Content-Type: application/json' \
